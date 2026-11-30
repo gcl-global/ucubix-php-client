@@ -493,6 +493,11 @@ Reactive handling: if the server returns `429 Too Many Requests`, the client aut
 ```php
 // Configure max retries (default: 3)
 $client->setMaxRetryOnRateLimit(5);
+
+// Cap total seconds a request may wait, across the client-side sliding window
+// and 429 Retry-After sleeps (default: 20, null = no cap). If the next wait would
+// exceed it, RateLimitException is thrown immediately instead of sleeping.
+$client->setMaxRateLimitWait(10);
 ```
 
 ### 3. Server Header Tracking

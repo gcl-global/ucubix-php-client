@@ -44,6 +44,7 @@ class UcubixClient
     private ?int $rateLimitLimit = null;
 
     private int $maxRetryOnRateLimit = 3;
+    private ?int $maxRateLimitWait = 20;
 
     public function __construct(
         private readonly string $apiKey,
@@ -360,6 +361,21 @@ class UcubixClient
     public function getMaxRetryOnRateLimit(): int
     {
         return $this->maxRetryOnRateLimit;
+    }
+
+    /**
+     * Max total seconds to wait per request (client-side throttle + 429 Retry-After sleeps). null = no limit.
+     * If the next wait would exceed it, RateLimitException is thrown immediately instead of sleeping.
+     */
+    public function setMaxRateLimitWait(?int $seconds): self
+    {
+        $this->maxRateLimitWait = $seconds;
+        return $this;
+    }
+
+    public function getMaxRateLimitWait(): ?int
+    {
+        return $this->maxRateLimitWait;
     }
 
     public function getRateLimitRemaining(): ?int
@@ -708,9 +724,18 @@ class UcubixClient
     private function executeWithRateLimitRetry(string $method, string $endpoint, array $options = []): array
     {
         $attempts = 0;
+        $waited = 0.0;
 
         while (true) {
-            $this->rateLimiter->waitIfNeeded();
+            $limiterWait = $this->rateLimiter->getWaitTime();
+            if ($this->maxRateLimitWait !== null && $waited + $limiterWait > $this->maxRateLimitWait) {
+                throw new RateLimitException(
+                    'Client-side rate limit wait of ' . round($limiterWait, 1) . 's plus ' . round($waited, 1) . 's already waited exceeds max wait of ' . $this->maxRateLimitWait . 's',
+                    (int) ceil($limiterWait),
+                );
+            }
+
+            $waited += $this->rateLimiter->waitIfNeeded();
 
             try {
                 $response = $this->httpClient->request($method, $endpoint, $options);
@@ -739,7 +764,16 @@ class UcubixClient
                     }
 
                     $retryAfter = $this->parseRetryAfter($response) ?? 1;
+                    if ($this->maxRateLimitWait !== null && $waited + $retryAfter > $this->maxRateLimitWait) {
+                        throw new RateLimitException(
+                            'Rate limit exceeded; Retry-After ' . $retryAfter . 's plus ' . round($waited, 1) . 's already waited exceeds max wait of ' . $this->maxRateLimitWait . 's',
+                            $retryAfter,
+                            $e,
+                        );
+                    }
+
                     sleep($retryAfter);
+                    $waited += $retryAfter;
                     continue;
                 }
 

@@ -54,6 +54,21 @@ class RateLimitTest extends TestCase
         $this->assertLessThan(0.1, $elapsed, 'Should not block when under the limit');
     }
 
+    public function test_get_wait_time(): void
+    {
+        $limiter = new SlidingWindowRateLimiter(maxRequests: 2, windowSeconds: 60);
+
+        $this->assertEquals(0.0, $limiter->getWaitTime());
+        $limiter->waitIfNeeded();
+        $this->assertEquals(0.0, $limiter->getWaitTime());
+        $limiter->waitIfNeeded();
+        $this->assertEqualsWithDelta(60.05, $limiter->getWaitTime(), 0.5);
+
+        // Lowering the limit below current usage still reports a real wait, not 0
+        $limiter->setMaxRequests(1);
+        $this->assertGreaterThan(59, $limiter->getWaitTime());
+    }
+
     public function test_reset(): void
     {
         $limiter = new SlidingWindowRateLimiter(maxRequests: 5, windowSeconds: 60);

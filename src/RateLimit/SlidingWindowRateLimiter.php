@@ -20,26 +20,33 @@ class SlidingWindowRateLimiter
      */
     public function waitIfNeeded(): float
     {
-        $this->pruneExpired();
+        $waited = $this->getWaitTime();
 
-        $waited = 0.0;
-
-        if (count($this->timestamps) >= $this->maxRequests) {
-            $oldestInWindow = $this->timestamps[0];
-            $waitUntil = $oldestInWindow + $this->windowSeconds;
-            $sleepTime = $waitUntil - microtime(true) + 0.05; // 50ms buffer
-
-            if ($sleepTime > 0) {
-                usleep((int) ($sleepTime * 1_000_000));
-                $waited = $sleepTime;
-            }
-
-            $this->pruneExpired();
+        if ($waited > 0) {
+            usleep((int) ($waited * 1_000_000));
         }
 
         $this->timestamps[] = microtime(true);
 
         return $waited;
+    }
+
+    /**
+     * Seconds waitIfNeeded() would block right now (0.0 if a slot is free).
+     */
+    public function getWaitTime(): float
+    {
+        $this->pruneExpired();
+
+        $excess = count($this->timestamps) - $this->maxRequests;
+        if ($excess < 0) {
+            return 0.0;
+        }
+
+        // Wait until enough old requests leave the window to free one slot
+        $freesSlotAt = $this->timestamps[$excess] + $this->windowSeconds;
+
+        return max(0.0, $freesSlotAt - microtime(true) + 0.05); // 50ms buffer
     }
 
     /**

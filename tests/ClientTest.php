@@ -577,6 +577,41 @@ class ClientTest extends TestCase
         $client->getOrganisation();
     }
 
+    public function test_429_retry_after_exceeds_max_wait_throws_without_sleeping(): void
+    {
+        $client = $this->createClient([
+            new Response(429, ['Retry-After' => '30'], json_encode(['message' => 'Rate limited'])),
+        ]);
+        $client->setMaxRateLimitWait(5);
+
+        $start = microtime(true);
+        try {
+            $client->getOrganisation();
+            $this->fail('Expected RateLimitException');
+        } catch (RateLimitException $e) {
+            $this->assertEquals(30, $e->retryAfter);
+        }
+        $this->assertLessThan(1, microtime(true) - $start);
+    }
+
+    public function test_sliding_window_wait_exceeds_max_wait_throws_without_sleeping(): void
+    {
+        $org = ['data' => ['organisation' => ['uuid' => 'x', 'name' => 'Test'], 'summary' => ['currencies' => 1, 'total_usd_equivalent' => '500.00'], 'credit_lines' => [['currency' => 'USD', 'balance' => '500.00']]]];
+        $client = $this->createClient([$this->jsonResponse($org), $this->jsonResponse($org)]);
+        $client->setRequestsPerMinute(1)->setMaxRateLimitWait(5);
+
+        $client->getOrganisation(); // fills the only slot
+
+        $start = microtime(true);
+        try {
+            $client->getOrganisation(); // would need ~60s
+            $this->fail('Expected RateLimitException');
+        } catch (RateLimitException $e) {
+            $this->assertGreaterThan(5, $e->retryAfter);
+        }
+        $this->assertLessThan(1, microtime(true) - $start);
+    }
+
     public function test_401_throws_authentication_exception(): void
     {
         $client = $this->createClient([
