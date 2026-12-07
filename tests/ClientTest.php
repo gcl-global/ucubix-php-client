@@ -7,6 +7,7 @@ namespace Ucubix\PhpClient\Tests;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\TestCase;
 use Ucubix\PhpClient\Dto\Category;
@@ -34,6 +35,43 @@ class ClientTest extends TestCase
         $guzzle = new GuzzleClient(['handler' => $handler]);
 
         return new TestableUcubixClient($guzzle);
+    }
+
+    /**
+     * @param array<int, array{request: \Psr\Http\Message\RequestInterface}> $history Filled with sent requests
+     */
+    private function createClientWithHistory(array $responses, array &$history): TestableUcubixClient
+    {
+        $handler = HandlerStack::create(new MockHandler($responses));
+        $handler->push(Middleware::history($history));
+
+        return new TestableUcubixClient(new GuzzleClient(['handler' => $handler]));
+    }
+
+    private function sentQuery(array $history): array
+    {
+        parse_str($history[0]['request']->getUri()->getQuery(), $query);
+
+        return $query;
+    }
+
+    private function orderAttributes(string $code = 'ORD-001'): array
+    {
+        return [
+            'code' => $code, 'external_reference' => null, 'external_reference_attempt' => null,
+            'status' => 'pending', 'total_price' => 100.00, 'srp' => 100.00, 'estimated_cost' => 80.00,
+            'items_count' => 1, 'currency_code' => 'USD', 'order_date' => '2026-04-06T12:00:00.000000Z',
+            'approved_at' => null, 'rejected_at' => null, 'delivered_at' => null,
+            'distribution_model' => 'sale', 'rejection_note' => null,
+        ];
+    }
+
+    private function orderItemAttributes(): array
+    {
+        return [
+            'price' => 100.00, 'country_code' => 'SG', 'license_key_uuid' => null, 'fulfilled_at' => null,
+            'created_at' => '2026-04-07T10:00:00.000000Z', 'updated_at' => '2026-04-07T10:00:00.000000Z',
+        ];
     }
 
     private function jsonResponse(array $body, int $status = 200, array $headers = []): Response
@@ -517,6 +555,330 @@ class ClientTest extends TestCase
 
         $result = $client->getFranchises();
         $this->assertInstanceOf(Franchise::class, $result->data[0]);
+    }
+
+    // =========================================================================
+    // Includes (compound documents)
+    // =========================================================================
+
+    public function test_get_product_with_includes(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse([
+                'data' => [
+                    'id' => 'prod-uuid',
+                    'type' => 'products',
+                    'attributes' => [
+                        'name' => 'Test Game', 'summary' => null, 'description' => null, 'release_date' => null,
+                        'type' => 'Game', 'created_at' => null, 'metadata' => null,
+                    ],
+                    'relationships' => [
+                        'categories' => ['data' => [['type' => 'product-categories', 'id' => 'cat1']]],
+                        'publishers' => ['data' => [['type' => 'publishers', 'id' => 'pub1']]],
+                        'photos' => ['data' => [['type' => 'media', 'id' => 'ph1'], ['type' => 'media', 'id' => 'ph2']]],
+                        'screenshots' => ['data' => []],
+                    ],
+                ],
+                'included' => [
+                    ['type' => 'product-categories', 'id' => 'cat1', 'attributes' => ['name' => 'Action', 'parent_id' => null, 'child_ids' => []]],
+                    ['type' => 'publishers', 'id' => 'pub1', 'attributes' => ['name' => 'Pub', 'website' => null, 'about' => null, 'created_at' => null, 'updated_at' => null]],
+                    ['type' => 'media', 'id' => 'ph1', 'attributes' => ['name' => 'a', 'file_name' => 'a.jpg', 'collection_name' => 'photos', 'mime_type' => 'image/jpeg', 'disk' => 's3', 'size' => 1, 'order_column' => 1, 'url' => 'https://img/a.jpg', 'created_at' => null, 'updated_at' => null]],
+                    ['type' => 'media', 'id' => 'ph2', 'attributes' => ['name' => 'b', 'file_name' => 'b.jpg', 'collection_name' => 'photos', 'mime_type' => 'image/jpeg', 'disk' => 's3', 'size' => 1, 'order_column' => 2, 'url' => 'https://img/b.jpg', 'created_at' => null, 'updated_at' => null]],
+                ],
+            ]),
+        ], $history);
+
+        $product = $client->getProduct('prod-uuid', include: ['categories', 'publishers', 'photos', 'screenshots']);
+
+        $this->assertSame('categories,publishers,photos,screenshots', $this->sentQuery($history)['include']);
+        $this->assertCount(1, $product->categories);
+        $this->assertInstanceOf(Category::class, $product->categories[0]);
+        $this->assertEquals('Action', $product->categories[0]->name);
+        $this->assertInstanceOf(Publisher::class, $product->publishers[0]);
+        $this->assertCount(2, $product->photos);
+        $this->assertEquals('ph2', $product->photos[1]->id);
+        $this->assertSame([], $product->screenshots);
+        // Not requested => not loaded
+        $this->assertNull($product->developers);
+        $this->assertNull($product->platforms);
+        $this->assertNull($product->franchises);
+    }
+
+    public function test_get_product_without_includes_sends_no_include_param(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(['data' => [
+                'id' => 'prod-uuid', 'type' => 'products',
+                'attributes' => ['name' => 'Test Game', 'summary' => null, 'description' => null, 'release_date' => null, 'type' => 'Game', 'created_at' => null],
+            ]]),
+        ], $history);
+
+        $product = $client->getProduct('prod-uuid');
+
+        $this->assertArrayNotHasKey('include', $this->sentQuery($history));
+        $this->assertNull($product->categories);
+    }
+
+    public function test_get_products_with_includes(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'p1', 'type' => 'products', 'attributes' => ['name' => 'A', 'summary' => null, 'description' => null, 'release_date' => null, 'type' => 'Game', 'created_at' => null],
+                        'relationships' => ['platforms' => ['data' => [['type' => 'product-platforms', 'id' => 'pl1']]]]],
+                    ['id' => 'p2', 'type' => 'products', 'attributes' => ['name' => 'B', 'summary' => null, 'description' => null, 'release_date' => null, 'type' => 'Game', 'created_at' => null],
+                        'relationships' => ['platforms' => ['data' => [['type' => 'product-platforms', 'id' => 'pl1']]]]],
+                ],
+                'included' => [
+                    ['type' => 'product-platforms', 'id' => 'pl1', 'attributes' => ['name' => 'Steam', 'created_at' => null, 'updated_at' => null]],
+                ],
+            ], $this->paginatedMeta(total: 2))),
+        ], $history);
+
+        $result = $client->getProducts(filters: ['search' => 'x'], include: ['platforms']);
+
+        $query = $this->sentQuery($history);
+        $this->assertSame('platforms', $query['include']);
+        $this->assertSame('x', $query['filter']['search']);
+        $this->assertInstanceOf(Platform::class, $result->data[0]->platforms[0]);
+        $this->assertEquals('Steam', $result->data[1]->platforms[0]->name);
+    }
+
+    public function test_get_order_with_order_items_include(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse([
+                'data' => [
+                    'id' => 'order-uuid', 'type' => 'orders', 'attributes' => $this->orderAttributes(),
+                    'relationships' => ['order-items' => ['data' => [['type' => 'order-items', 'id' => 'oi1'], ['type' => 'order-items', 'id' => 'oi2']]]],
+                ],
+                'included' => [
+                    ['type' => 'order-items', 'id' => 'oi1', 'attributes' => $this->orderItemAttributes()],
+                    ['type' => 'order-items', 'id' => 'oi2', 'attributes' => $this->orderItemAttributes()],
+                ],
+            ]),
+        ], $history);
+
+        $order = $client->getOrder('order-uuid', include: ['order-items']);
+
+        $this->assertSame('order-items', $this->sentQuery($history)['include']);
+        $this->assertCount(2, $order->order_items);
+        $this->assertInstanceOf(OrderItem::class, $order->order_items[0]);
+        $this->assertEquals('oi2', $order->order_items[1]->id);
+        $this->assertNull($order->order_items[0]->order);
+    }
+
+    public function test_get_orders_with_order_items_include(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'o1', 'type' => 'orders', 'attributes' => $this->orderAttributes(),
+                        'relationships' => ['order-items' => ['data' => [['type' => 'order-items', 'id' => 'oi1']]]]],
+                ],
+                'included' => [
+                    ['type' => 'order-items', 'id' => 'oi1', 'attributes' => $this->orderItemAttributes()],
+                ],
+            ], $this->paginatedMeta())),
+        ], $history);
+
+        $result = $client->getOrders(include: ['order-items']);
+
+        $this->assertSame('order-items', $this->sentQuery($history)['include']);
+        $this->assertEquals('oi1', $result->data[0]->order_items[0]->id);
+    }
+
+    public function test_get_order_items_with_order_include(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'oi1', 'type' => 'order-items', 'attributes' => $this->orderItemAttributes(),
+                        'relationships' => ['order' => ['data' => ['type' => 'orders', 'id' => 'order-uuid']]]],
+                ],
+                'included' => [
+                    ['type' => 'orders', 'id' => 'order-uuid', 'attributes' => $this->orderAttributes('ORD-777')],
+                ],
+            ], $this->paginatedMeta())),
+        ], $history);
+
+        $result = $client->getOrderItems('order-uuid', include: ['order']);
+
+        $this->assertSame('order', $this->sentQuery($history)['include']);
+        $this->assertInstanceOf(Order::class, $result->data[0]->order);
+        $this->assertEquals('ORD-777', $result->data[0]->order->code);
+    }
+
+    public function test_get_categories_with_includes_resolves_from_primary_data(): void
+    {
+        // Per JSON:API, a resource already in primary data is not repeated in `included`.
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'c1', 'type' => 'product-categories', 'attributes' => ['name' => 'Action', 'parent_id' => null, 'child_ids' => ['c2', 'c3']],
+                        'relationships' => [
+                            'parent' => ['data' => null],
+                            'children' => ['data' => [['type' => 'product-categories', 'id' => 'c2'], ['type' => 'product-categories', 'id' => 'c3']]],
+                        ]],
+                    ['id' => 'c2', 'type' => 'product-categories', 'attributes' => ['name' => 'Shooter', 'parent_id' => 'c1', 'child_ids' => []],
+                        'relationships' => [
+                            'parent' => ['data' => ['type' => 'product-categories', 'id' => 'c1']],
+                            'children' => ['data' => []],
+                        ]],
+                ],
+                'included' => [
+                    ['type' => 'product-categories', 'id' => 'c3', 'attributes' => ['name' => 'Platformer', 'parent_id' => 'c1', 'child_ids' => []]],
+                ],
+            ], $this->paginatedMeta(total: 2))),
+        ], $history);
+
+        $result = $client->getCategories(include: ['parent', 'children']);
+
+        $this->assertSame('parent,children', $this->sentQuery($history)['include']);
+        [$action, $shooter] = $result->data;
+        $this->assertNull($action->parent);
+        $this->assertEquals(['Shooter', 'Platformer'], array_map(fn(Category $c) => $c->name, $action->children));
+        $this->assertEquals('Action', $shooter->parent->name);
+        $this->assertSame([], $shooter->children);
+    }
+
+    public function test_get_product_categories_with_include(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'c2', 'type' => 'product-categories', 'attributes' => ['name' => 'Shooter', 'parent_id' => 'c1', 'child_ids' => []],
+                        'relationships' => ['parent' => ['data' => ['type' => 'product-categories', 'id' => 'c1']]]],
+                ],
+                'included' => [
+                    ['type' => 'product-categories', 'id' => 'c1', 'attributes' => ['name' => 'Action', 'parent_id' => null, 'child_ids' => ['c2']]],
+                ],
+            ], $this->paginatedMeta())),
+        ], $history);
+
+        $result = $client->getProductCategories('prod-uuid', include: ['parent']);
+
+        $this->assertSame('parent', $this->sentQuery($history)['include']);
+        $this->assertEquals('Action', $result->data[0]->parent->name);
+        $this->assertNull($result->data[0]->children);
+    }
+
+    public function test_get_all_order_items(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(array_merge([
+                'data' => [
+                    ['id' => 'oi1', 'type' => 'order-items', 'attributes' => $this->orderItemAttributes(),
+                        'relationships' => ['order' => ['data' => ['type' => 'orders', 'id' => 'o1']]]],
+                    ['id' => 'oi2', 'type' => 'order-items', 'attributes' => $this->orderItemAttributes(),
+                        'relationships' => ['order' => ['data' => ['type' => 'orders', 'id' => 'o2']]]],
+                ],
+                'included' => [
+                    ['type' => 'orders', 'id' => 'o1', 'attributes' => $this->orderAttributes('ORD-1')],
+                    ['type' => 'orders', 'id' => 'o2', 'attributes' => $this->orderAttributes('ORD-2')],
+                ],
+            ], $this->paginatedMeta(total: 2))),
+        ], $history);
+
+        $result = $client->getAllOrderItems(page: 2, perPage: 50, sort: '-created_at', include: ['order']);
+
+        $query = $this->sentQuery($history);
+        $this->assertSame('order-items', $history[0]['request']->getUri()->getPath());
+        $this->assertSame(['number' => '2', 'size' => '50'], $query['page']);
+        $this->assertSame('-created_at', $query['sort']);
+        $this->assertSame('order', $query['include']);
+        $this->assertCount(2, $result->data);
+        $this->assertEquals('ORD-1', $result->data[0]->order->code);
+        $this->assertEquals('ORD-2', $result->data[1]->order->code);
+    }
+
+    public function test_get_order_item(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse([
+                'data' => ['id' => 'oi1', 'type' => 'order-items', 'attributes' => $this->orderItemAttributes(),
+                    'relationships' => ['order' => ['data' => ['type' => 'orders', 'id' => 'o1']]]],
+                'included' => [
+                    ['type' => 'orders', 'id' => 'o1', 'attributes' => $this->orderAttributes('ORD-9')],
+                ],
+            ]),
+        ], $history);
+
+        $item = $client->getOrderItem('oi1', include: ['order']);
+
+        $this->assertSame('order-items/oi1', $history[0]['request']->getUri()->getPath());
+        $this->assertSame('order', $this->sentQuery($history)['include']);
+        $this->assertInstanceOf(OrderItem::class, $item);
+        $this->assertEquals('oi1', $item->id);
+        $this->assertEquals('ORD-9', $item->order->code);
+    }
+
+    public function test_get_order_item_without_include(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse(['data' => ['id' => 'oi1', 'type' => 'order-items', 'attributes' => $this->orderItemAttributes()]]),
+        ], $history);
+
+        $item = $client->getOrderItem('oi1');
+
+        $this->assertArrayNotHasKey('include', $this->sentQuery($history));
+        $this->assertEquals(100.00, $item->price);
+        $this->assertNull($item->order);
+    }
+
+    public function test_get_category(): void
+    {
+        $history = [];
+        $client = $this->createClientWithHistory([
+            $this->jsonResponse([
+                'data' => ['id' => 'c2', 'type' => 'product-categories', 'attributes' => ['name' => 'Shooter', 'parent_id' => 'c1', 'child_ids' => ['c3']],
+                    'relationships' => [
+                        'parent' => ['data' => ['type' => 'product-categories', 'id' => 'c1']],
+                        'children' => ['data' => [['type' => 'product-categories', 'id' => 'c3']]],
+                    ]],
+                'included' => [
+                    ['type' => 'product-categories', 'id' => 'c1', 'attributes' => ['name' => 'Action', 'parent_id' => null, 'child_ids' => ['c2']]],
+                    ['type' => 'product-categories', 'id' => 'c3', 'attributes' => ['name' => 'Tactical', 'parent_id' => 'c2', 'child_ids' => []]],
+                ],
+            ]),
+        ], $history);
+
+        $category = $client->getCategory('c2', include: ['parent', 'children']);
+
+        $this->assertSame('product-categories/c2', $history[0]['request']->getUri()->getPath());
+        $this->assertSame('parent,children', $this->sentQuery($history)['include']);
+        $this->assertEquals('Shooter', $category->name);
+        $this->assertEquals('Action', $category->parent->name);
+        $this->assertEquals('Tactical', $category->children[0]->name);
+    }
+
+    public function test_invalid_include_throws(): void
+    {
+        $client = $this->createClient([]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid include(s): order');
+        $client->getProduct('prod-uuid', include: ['categories', 'order']);
+    }
+
+    public function test_invalid_order_include_throws(): void
+    {
+        $client = $this->createClient([]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid include(s): products');
+        $client->getOrders(include: ['products']);
     }
 
     // =========================================================================

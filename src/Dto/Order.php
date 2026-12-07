@@ -10,6 +10,9 @@ use Ucubix\PhpClient\Enums\OrderStatus;
 
 class Order extends Data
 {
+    /**
+     * @param OrderItem[]|null $order_items Null unless requested via `include: ['order-items']`
+     */
     public function __construct(
         public readonly string $id,
         public readonly string $code,
@@ -27,6 +30,7 @@ class Order extends Data
         public readonly ?string $delivered_at,
         public readonly ?string $distribution_model,
         public readonly ?string $rejection_note,
+        public readonly ?array $order_items = null,
     ) {}
 
     public function getStatus(): OrderStatus

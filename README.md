@@ -80,11 +80,11 @@ echo $org->summary->total_usd_equivalent;
 
 | Method | Returns |
 |---|---|
-| `getProducts(filters, page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Product`](#product)`>` |
-| `getProduct(id)` | [`Product`](#product) |
+| `getProducts(filters, page, perPage, sort, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Product`](#product)`>` |
+| `getProduct(id, include)` | [`Product`](#product) |
 | `getProductPhotos(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Media`](#media)`>` |
 | `getProductScreenshots(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Media`](#media)`>` |
-| `getProductCategories(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Category`](#category)`>` |
+| `getProductCategories(id, page, perPage, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Category`](#category)`>` |
 | `getProductPublishers(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Publisher`](#publisher--developer)`>` |
 | `getProductPlatforms(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Platform`](#platform)`>` |
 | `getProductFranchises(id, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Franchise`](#franchise)`>` |
@@ -113,15 +113,20 @@ $products = $client->getProducts(
 
 $product = $client->getProduct('product-uuid');
 $photos  = $client->getProductPhotos('product-uuid');
+
+// Load related resources in the same request (see "Including Related Resources")
+$product = $client->getProduct('product-uuid', include: ['categories', 'platforms', 'photos']);
 ```
 
 ### Orders
 
 | Method | Returns |
 |---|---|
-| `getOrders(filters, page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Order`](#order)`>` |
-| `getOrder(id)` | [`Order`](#order) |
-| `getOrderItems(orderId, page, perPage)` | [`PaginatedResponse`](#paginatedresponse)`<`[`OrderItem`](#orderitem)`>` |
+| `getOrders(filters, page, perPage, sort, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Order`](#order)`>` |
+| `getOrder(id, include)` | [`Order`](#order) |
+| `getOrderItems(orderId, page, perPage, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`OrderItem`](#orderitem)`>` |
+| `getAllOrderItems(page, perPage, sort, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`OrderItem`](#orderitem)`>` |
+| `getOrderItem(id, include)` | [`OrderItem`](#orderitem) |
 | `createOrder(productUuid, quantity, regionCode, countryCode?, externalReference?)` | [`Order`](#order) |
 | `updateOrder(id, quantity)` | [`Order`](#order) |
 | `cancelOrder(id)` | `bool` |
@@ -139,6 +144,11 @@ $photos  = $client->getProductPhotos('product-uuid');
 $orders = $client->getOrders(filters: ['code' => 'ORD-001'], sort: '-order_date');
 $order  = $client->getOrder('order-uuid');
 $items  = $client->getOrderItems('order-uuid');
+$order  = $client->getOrder('order-uuid', include: ['order-items']);
+
+// Order items across all orders; sort: id, created_at, updated_at, fulfilled_at (prefix - for desc)
+$allItems = $client->getAllOrderItems(sort: '-fulfilled_at', include: ['order']);
+$item     = $client->getOrderItem('order-item-uuid', include: ['order']);
 
 $order = $client->createOrder('product-uuid', 5, 'NorthAmerica', 'us');
 $order = $client->updateOrder('order-uuid', quantity: 10);
@@ -161,7 +171,8 @@ $keys = $client->getBulkLicenseKeys(['uuid-1', 'uuid-2']); // up to 1000
 
 | Method | Returns |
 |---|---|
-| `getCategories(page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Category`](#category)`>` |
+| `getCategories(page, perPage, sort, include)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Category`](#category)`>` |
+| `getCategory(id, include)` | [`Category`](#category) |
 | `getPublishers(page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Publisher`](#publisher--developer)`>` |
 | `getPlatforms(page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Platform`](#platform)`>` |
 | `getDevelopers(page, perPage, sort)` | [`PaginatedResponse`](#paginatedresponse)`<`[`Developer`](#publisher--developer)`>` |
@@ -169,11 +180,46 @@ $keys = $client->getBulkLicenseKeys(['uuid-1', 'uuid-2']); // up to 1000
 
 ```php
 $categories = $client->getCategories(sort: 'name');
+$category   = $client->getCategory('category-uuid', include: ['parent', 'children']);
 $publishers = $client->getPublishers();
 $platforms  = $client->getPlatforms();
 $developers = $client->getDevelopers();
 $franchises = $client->getFranchises();
 ```
+
+### Including Related Resources
+
+Endpoints that support JSON:API compound documents take an `include` array. The client sends it as
+`?include=a,b`, resolves the returned `included` resources and attaches them to the DTOs as typed objects,
+so there is no need for one extra request per relationship.
+
+| Method | Allowed `include` values | Populates |
+|---|---|---|
+| `getProducts()`, `getProduct()` | `categories`, `publishers`, `developers`, `franchises`, `platforms`, `photos`, `screenshots` | [`Product`](#product)`->categories`, `->publishers`, ... |
+| `getOrders()`, `getOrder()` | `order-items` | [`Order`](#order)`->order_items` |
+| `getOrderItems()`, `getAllOrderItems()`, `getOrderItem()` | `order` | [`OrderItem`](#orderitem)`->order` |
+| `getCategories()`, `getCategory()`, `getProductCategories()` | `parent`, `children` | [`Category`](#category)`->parent`, `->children` |
+
+Unknown values throw `InvalidArgumentException` before any request is sent. Relationship properties
+are `null` when not requested, and an empty array when requested but empty. Included resources are
+not expanded further (their own relationship properties stay `null`).
+
+```php
+$products = $client->getProducts(filters: ['search' => 'Game'], include: ['publishers', 'platforms']);
+foreach ($products->data as $product) {
+    echo $product->name . ' on ' . implode(', ', array_map(fn($p) => $p->name, $product->platforms));
+}
+
+$order = $client->getOrder('order-uuid', include: ['order-items']);
+foreach ($order->order_items as $item) {
+    echo $item->license_key_uuid;
+}
+
+$categories = $client->getCategories(include: ['parent', 'children']);
+```
+
+The allowed lists are exposed as constants: `UcubixClient::PRODUCT_INCLUDES`, `ORDER_INCLUDES`,
+`ORDER_ITEM_INCLUDES`, `CATEGORY_INCLUDES`.
 
 ---
 
@@ -213,6 +259,13 @@ All DTOs extend `Spatie\LaravelData\Data`. Properties are `readonly`.
 | `created_at` | `?string` | ISO 8601 |
 | `regional_pricing` | [`RegionalPricing[]`](#regionalpricing) | Only on single-resource requests |
 | `metadata` | [`?ProductMetadata`](#productmetadata) | System requirements, SteamDB |
+| `categories` | [`?Category[]`](#category) | Only with `include: ['categories']` |
+| `publishers` | [`?Publisher[]`](#publisher--developer) | Only with `include: ['publishers']` |
+| `developers` | [`?Developer[]`](#publisher--developer) | Only with `include: ['developers']` |
+| `franchises` | [`?Franchise[]`](#franchise) | Only with `include: ['franchises']` |
+| `platforms` | [`?Platform[]`](#platform) | Only with `include: ['platforms']` |
+| `photos` | [`?Media[]`](#media) | Only with `include: ['photos']` |
+| `screenshots` | [`?Media[]`](#media) | Only with `include: ['screenshots']` |
 
 ### RegionalPricing
 
@@ -281,6 +334,7 @@ All DTOs extend `Spatie\LaravelData\Data`. Properties are `readonly`.
 | `delivered_at` | `?string` | |
 | `distribution_model` | `?string` | "sale", "consignment" |
 | `rejection_note` | `?string` | |
+| `order_items` | [`?OrderItem[]`](#orderitem) | Only with `include: ['order-items']` |
 
 Helper: `$order->getStatus()` returns [`OrderStatus`](#orderstatus) enum.
 
@@ -295,6 +349,7 @@ Helper: `$order->getStatus()` returns [`OrderStatus`](#orderstatus) enum.
 | `fulfilled_at` | `?string` | |
 | `created_at` | `?string` | |
 | `updated_at` | `?string` | |
+| `order` | [`?Order`](#order) | Only with `include: ['order']` |
 
 Helper: `$item->hasLicenseKey()` returns `bool`.
 
@@ -338,6 +393,8 @@ Helper: `$item->hasLicenseKey()` returns `bool`.
 | `name` | `string` |
 | `parent_id` | `?string` |
 | `child_ids` | `string[]` |
+| `parent` | [`?Category`](#category) — only with `include: ['parent']` |
+| `children` | [`?Category[]`](#category) — only with `include: ['children']` |
 
 ### Publisher / Developer
 

@@ -8,6 +8,9 @@ use Spatie\LaravelData\Data;
 
 class OrderItem extends Data
 {
+    /**
+     * @param Order|null $order Null unless requested via `include: ['order']`
+     */
     public function __construct(
         public readonly string $id,
         public readonly float $price,
@@ -16,6 +19,7 @@ class OrderItem extends Data
         public readonly ?string $fulfilled_at,
         public readonly ?string $created_at,
         public readonly ?string $updated_at,
+        public readonly ?Order $order = null,
     ) {}
 
     public function hasLicenseKey(): bool

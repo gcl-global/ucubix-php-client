@@ -91,28 +91,38 @@ class UcubixClient
     // =========================================================================
 
     private const PRODUCT_FILTERS = ['search', 'category', 'publisher', 'developer', 'franchise', 'platform'];
+    public const PRODUCT_INCLUDES = ['categories', 'publishers', 'developers', 'franchises', 'platforms', 'photos', 'screenshots'];
 
     /**
      * @param array $filters Allowed keys: search, category, publisher, developer, franchise, platform
+     * @param string[] $include Allowed: categories, publishers, developers, franchises, platforms, photos, screenshots
      * @return PaginatedResponse<Product>
      */
-    public function getProducts(array $filters = [], int $page = 1, int $perPage = 15, ?string $sort = null): PaginatedResponse
+    public function getProducts(array $filters = [], int $page = 1, int $perPage = 15, ?string $sort = null, array $include = []): PaginatedResponse
     {
         $this->validateFilters($filters, self::PRODUCT_FILTERS);
 
         $query = $this->buildPaginationQuery($page, $perPage, $sort);
         $this->applyFilters($query, $filters);
+        $this->applyIncludes($query, $include, self::PRODUCT_INCLUDES);
 
         $response = $this->get('products', $query);
+        $included = $this->indexIncluded($response);
 
-        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseProduct($item));
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseProduct($item, $include, $included));
     }
 
-    public function getProduct(string $id): Product
+    /**
+     * @param string[] $include Allowed: categories, publishers, developers, franchises, platforms, photos, screenshots
+     */
+    public function getProduct(string $id, array $include = []): Product
     {
-        $response = $this->get("products/{$id}");
+        $query = [];
+        $this->applyIncludes($query, $include, self::PRODUCT_INCLUDES);
 
-        return $this->parseProduct($response['data']);
+        $response = $this->get("products/{$id}", $query);
+
+        return $this->parseProduct($response['data'], $include, $this->indexIncluded($response));
     }
 
     /**
@@ -138,14 +148,18 @@ class UcubixClient
     }
 
     /**
+     * @param string[] $include Allowed: parent, children
      * @return PaginatedResponse<Category>
      */
-    public function getProductCategories(string $id, int $page = 1, int $perPage = 15): PaginatedResponse
+    public function getProductCategories(string $id, int $page = 1, int $perPage = 15, array $include = []): PaginatedResponse
     {
         $query = $this->buildPaginationQuery($page, $perPage);
-        $response = $this->get("products/{$id}/categories", $query);
+        $this->applyIncludes($query, $include, self::CATEGORY_INCLUDES);
 
-        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseCategory($item));
+        $response = $this->get("products/{$id}/categories", $query);
+        $included = $this->indexIncluded($response);
+
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseCategory($item, $include, $included));
     }
 
     /**
@@ -197,39 +211,85 @@ class UcubixClient
     // =========================================================================
 
     private const ORDER_FILTERS = ['code', 'external_reference'];
+    public const ORDER_INCLUDES = ['order-items'];
+    public const ORDER_ITEM_INCLUDES = ['order'];
 
     /**
      * @param array $filters Allowed keys: code, external_reference
+     * @param string[] $include Allowed: order-items
      * @return PaginatedResponse<Order>
      */
-    public function getOrders(array $filters = [], int $page = 1, int $perPage = 15, string $sort = '-order_date'): PaginatedResponse
+    public function getOrders(array $filters = [], int $page = 1, int $perPage = 15, string $sort = '-order_date', array $include = []): PaginatedResponse
     {
         $this->validateFilters($filters, self::ORDER_FILTERS);
 
         $query = $this->buildPaginationQuery($page, $perPage, $sort);
         $this->applyFilters($query, $filters);
+        $this->applyIncludes($query, $include, self::ORDER_INCLUDES);
 
         $response = $this->get('orders', $query);
+        $included = $this->indexIncluded($response);
 
-        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseOrder($item));
-    }
-
-    public function getOrder(string $id): Order
-    {
-        $response = $this->get("orders/{$id}");
-
-        return $this->parseOrder($response['data']);
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseOrder($item, $include, $included));
     }
 
     /**
+     * @param string[] $include Allowed: order-items
+     */
+    public function getOrder(string $id, array $include = []): Order
+    {
+        $query = [];
+        $this->applyIncludes($query, $include, self::ORDER_INCLUDES);
+
+        $response = $this->get("orders/{$id}", $query);
+
+        return $this->parseOrder($response['data'], $include, $this->indexIncluded($response));
+    }
+
+    /**
+     * @param string[] $include Allowed: order
      * @return PaginatedResponse<OrderItem>
      */
-    public function getOrderItems(string $orderId, int $page = 1, int $perPage = 15): PaginatedResponse
+    public function getOrderItems(string $orderId, int $page = 1, int $perPage = 15, array $include = []): PaginatedResponse
     {
         $query = $this->buildPaginationQuery($page, $perPage);
-        $response = $this->get("orders/{$orderId}/order-items", $query);
+        $this->applyIncludes($query, $include, self::ORDER_ITEM_INCLUDES);
 
-        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseOrderItem($item));
+        $response = $this->get("orders/{$orderId}/order-items", $query);
+        $included = $this->indexIncluded($response);
+
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseOrderItem($item, $include, $included));
+    }
+
+    /**
+     * Order items across all orders of the organisation.
+     *
+     * @param string|null $sort id, created_at, updated_at, fulfilled_at (prefix with - for descending)
+     * @param string[] $include Allowed: order
+     * @return PaginatedResponse<OrderItem>
+     */
+    public function getAllOrderItems(int $page = 1, int $perPage = 15, ?string $sort = null, array $include = []): PaginatedResponse
+    {
+        $query = $this->buildPaginationQuery($page, $perPage, $sort);
+        $this->applyIncludes($query, $include, self::ORDER_ITEM_INCLUDES);
+
+        $response = $this->get('order-items', $query);
+        $included = $this->indexIncluded($response);
+
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseOrderItem($item, $include, $included));
+    }
+
+    /**
+     * @param string[] $include Allowed: order
+     */
+    public function getOrderItem(string $id, array $include = []): OrderItem
+    {
+        $query = [];
+        $this->applyIncludes($query, $include, self::ORDER_ITEM_INCLUDES);
+
+        $response = $this->get("order-items/{$id}", $query);
+
+        return $this->parseOrderItem($response['data'], $include, $this->indexIncluded($response));
     }
 
     public function createOrder(string $productUuid, int $quantity, string $regionCode, ?string $countryCode = null, ?string $externalReference = null): Order
@@ -293,15 +353,34 @@ class UcubixClient
     // Catalog Dictionaries
     // =========================================================================
 
+    public const CATEGORY_INCLUDES = ['parent', 'children'];
+
     /**
+     * @param string[] $include Allowed: parent, children
      * @return PaginatedResponse<Category>
      */
-    public function getCategories(int $page = 1, int $perPage = 15, ?string $sort = null): PaginatedResponse
+    public function getCategories(int $page = 1, int $perPage = 15, ?string $sort = null, array $include = []): PaginatedResponse
     {
         $query = $this->buildPaginationQuery($page, $perPage, $sort);
-        $response = $this->get('product-categories', $query);
+        $this->applyIncludes($query, $include, self::CATEGORY_INCLUDES);
 
-        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseCategory($item));
+        $response = $this->get('product-categories', $query);
+        $included = $this->indexIncluded($response);
+
+        return $this->parsePaginatedResponse($response, fn(array $item) => $this->parseCategory($item, $include, $included));
+    }
+
+    /**
+     * @param string[] $include Allowed: parent, children
+     */
+    public function getCategory(string $id, array $include = []): Category
+    {
+        $query = [];
+        $this->applyIncludes($query, $include, self::CATEGORY_INCLUDES);
+
+        $response = $this->get("product-categories/{$id}", $query);
+
+        return $this->parseCategory($response['data'], $include, $this->indexIncluded($response));
     }
 
     /**
@@ -456,7 +535,11 @@ class UcubixClient
     // Response parsers
     // =========================================================================
 
-    private function parseProduct(array $data): Product
+    /**
+     * @param string[] $include Relationships requested via ?include=
+     * @param array<string, array> $included Resources indexed by "type:id" (see indexIncluded)
+     */
+    private function parseProduct(array $data, array $include = [], array $included = []): Product
     {
         $a = $data['attributes'];
 
@@ -515,10 +598,17 @@ class UcubixClient
             created_at: $a['created_at'],
             regional_pricing: $pricing,
             metadata: $metadata,
+            categories: $this->resolveToMany($data, 'categories', $include, $included, fn(array $r) => $this->parseCategory($r)),
+            publishers: $this->resolveToMany($data, 'publishers', $include, $included, fn(array $r) => $this->parsePublisher($r)),
+            developers: $this->resolveToMany($data, 'developers', $include, $included, fn(array $r) => $this->parseDeveloper($r)),
+            franchises: $this->resolveToMany($data, 'franchises', $include, $included, fn(array $r) => $this->parseFranchise($r)),
+            platforms: $this->resolveToMany($data, 'platforms', $include, $included, fn(array $r) => $this->parsePlatform($r)),
+            photos: $this->resolveToMany($data, 'photos', $include, $included, fn(array $r) => $this->parseMedia($r)),
+            screenshots: $this->resolveToMany($data, 'screenshots', $include, $included, fn(array $r) => $this->parseMedia($r)),
         );
     }
 
-    private function parseOrder(array $data): Order
+    private function parseOrder(array $data, array $include = [], array $included = []): Order
     {
         $a = $data['attributes'];
 
@@ -539,6 +629,7 @@ class UcubixClient
             delivered_at: $a['delivered_at'],
             distribution_model: $a['distribution_model'],
             rejection_note: $a['rejection_note'],
+            order_items: $this->resolveToMany($data, 'order-items', $include, $included, fn(array $r) => $this->parseOrderItem($r)),
         );
     }
 
@@ -564,7 +655,7 @@ class UcubixClient
         );
     }
 
-    private function parseOrderItem(array $data): OrderItem
+    private function parseOrderItem(array $data, array $include = [], array $included = []): OrderItem
     {
         $a = $data['attributes'];
 
@@ -576,6 +667,7 @@ class UcubixClient
             fulfilled_at: $a['fulfilled_at'],
             created_at: $a['created_at'],
             updated_at: $a['updated_at'],
+            order: $this->resolveToOne($data, 'order', $include, $included, fn(array $r) => $this->parseOrder($r)),
         );
     }
 
@@ -610,7 +702,7 @@ class UcubixClient
         );
     }
 
-    private function parseCategory(array $data): Category
+    private function parseCategory(array $data, array $include = [], array $included = []): Category
     {
         $a = $data['attributes'];
 
@@ -619,6 +711,8 @@ class UcubixClient
             name: $a['name'],
             parent_id: $a['parent_id'],
             child_ids: $a['child_ids'],
+            parent: $this->resolveToOne($data, 'parent', $include, $included, fn(array $r) => $this->parseCategory($r)),
+            children: $this->resolveToMany($data, 'children', $include, $included, fn(array $r) => $this->parseCategory($r)),
         );
     }
 
@@ -673,6 +767,77 @@ class UcubixClient
         );
     }
 
+    // =========================================================================
+    // Compound documents (?include=)
+    // =========================================================================
+
+    /**
+     * Index every resource object in the document by "type:id".
+     *
+     * Primary data is indexed too: per JSON:API, a resource that already appears in
+     * `data` is not repeated in `included` (e.g. a category whose parent is on the same page).
+     *
+     * @return array<string, array>
+     */
+    private function indexIncluded(array $response): array
+    {
+        $primary = $response['data'] ?? [];
+        if (isset($primary['type'])) {
+            $primary = [$primary];
+        }
+
+        $index = [];
+        foreach ([...$primary, ...($response['included'] ?? [])] as $resource) {
+            if (isset($resource['type'], $resource['id'])) {
+                $index[$resource['type'] . ':' . $resource['id']] ??= $resource;
+            }
+        }
+
+        return $index;
+    }
+
+    /**
+     * @template T
+     * @param callable(array): T $parser
+     * @return T[]|null null when the relationship was not requested
+     */
+    private function resolveToMany(array $data, string $relationship, array $include, array $included, callable $parser): ?array
+    {
+        if (!in_array($relationship, $include, true)) {
+            return null;
+        }
+
+        $resources = [];
+        foreach ($data['relationships'][$relationship]['data'] ?? [] as $identifier) {
+            $resource = $included[$identifier['type'] . ':' . $identifier['id']] ?? null;
+            if ($resource !== null) {
+                $resources[] = $parser($resource);
+            }
+        }
+
+        return $resources;
+    }
+
+    /**
+     * @template T
+     * @param callable(array): T $parser
+     * @return T|null null when the relationship was not requested or is empty
+     */
+    private function resolveToOne(array $data, string $relationship, array $include, array $included, callable $parser): mixed
+    {
+        if (!in_array($relationship, $include, true)) {
+            return null;
+        }
+
+        $identifier = $data['relationships'][$relationship]['data'] ?? null;
+        if ($identifier === null) {
+            return null;
+        }
+
+        $resource = $included[$identifier['type'] . ':' . $identifier['id']] ?? null;
+
+        return $resource !== null ? $parser($resource) : null;
+    }
 
     /**
      * @template T
@@ -850,6 +1015,26 @@ class UcubixClient
                 'Invalid filter(s): ' . implode(', ', $invalid) . '. Allowed: ' . implode(', ', $allowed)
             );
         }
+    }
+
+    /**
+     * @param string[] $include
+     * @param string[] $allowed
+     */
+    private function applyIncludes(array &$query, array $include, array $allowed): void
+    {
+        if ($include === []) {
+            return;
+        }
+
+        $invalid = array_diff($include, $allowed);
+        if (!empty($invalid)) {
+            throw new \InvalidArgumentException(
+                'Invalid include(s): ' . implode(', ', $invalid) . '. Allowed: ' . implode(', ', $allowed)
+            );
+        }
+
+        $query['include'] = implode(',', array_values(array_unique($include)));
     }
 
     private function applyFilters(array &$query, array $filters): void
