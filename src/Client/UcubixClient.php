@@ -34,7 +34,7 @@ use Ucubix\PhpClient\RateLimit\SlidingWindowRateLimiter;
 
 class UcubixClient
 {
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.2.0';
     public const DEFAULT_BASE_URL = 'https://ucubix.com/api/v1/';
 
     private GuzzleClient $httpClient;
